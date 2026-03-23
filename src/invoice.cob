@@ -1,0 +1,385 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. INVOICE.
+
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT REGISTRY-FILE ASSIGN TO "../data/registry.txt"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-REGISTRY-STATUS.
+    SELECT INVOICE-FILE ASSIGN TO WS-FILE-PATH
+        ORGANIZATION IS LINE SEQUENTIAL.
+
+DATA DIVISION.
+FILE SECTION.
+FD REGISTRY-FILE.
+    01 REGISTRY-RECORD.
+        05 RR-CLIENT-CODE   PIC X(4).
+        05 RR-PIPE1         PIC X(1).
+        05 RR-CLIENT-NAME   PIC X(30).
+        05 RR-PIPE2         PIC X(1).
+        05 RR-SEQUENCE      PIC 9(4).
+
+FD INVOICE-FILE.
+    01 INVOICE-LINE         PIC X(80).
+
+WORKING-STORAGE SECTION.
+    01 WS-FILE-PATH         PIC X(50) VALUE SPACES.
+    01 WS-MENU-CHOICE       PIC 9(1) VALUE 0.
+    01 WS-EOF               PIC X(1) VALUE "N".
+    01 WS-CLIENT-NAME       PIC X(30) VALUE SPACES.
+    01 WS-CLIENT-ADDRESS    PIC X(50) VALUE SPACES.
+    01 WS-CLIENT-CODE       PIC X(4) VALUE SPACES.
+    01 WS-CLIENT-CODE-CONF  PIC X(1) VALUE "Y".
+    01 WS-INVOICE-SEQ       PIC 9(4) VALUE 0.
+    01 WS-INVOICE-NUMBER    PIC X(8) VALUE SPACES.
+    01 WS-TAX-RATE          PIC 9(3)V9(2) VALUE ZERO.
+    01 WS-SUBTOTAL          PIC 9(8)V9(2) VALUE ZERO.
+    01 WS-TAX-AMOUNT        PIC 9(8)V9(2) VALUE ZERO.
+    01 WS-GRAND-TOTAL       PIC 9(8)V9(2) VALUE ZERO.
+    01 WS-ADD-ANOTHER       PIC X(1) VALUE "Y".
+    01 WS-CALC-MODE         PIC 9(1) VALUE 0.
+    01 WS-FOUND-CLIENT      PIC X(1) VALUE "N".
+    01 WS-ERROR-FLAG        PIC X(1) VALUE "N".
+    01 WS-REGISTRY-STATUS   PIC 9(2) VALUE 0.
+    01 WS-ITEM-COUNT        PIC 9(2) VALUE 0.
+    01 WS-ITEM-INDEX        PIC 9(2) VALUE 1.
+
+    01 WS-LINE-ITEM.
+        05 LI-DESCRIPTION   PIC X(30) VALUE SPACES.
+        05 LI-QUANTITY      PIC 9(5) VALUE ZERO.
+        05 LI-UNIT          PIC X(10) VALUE SPACES.
+        05 LI-RATE          PIC 9(6)V9(2) VALUE ZERO.
+        05 LI-TOTAL         PIC 9(8)V9(2) VALUE ZERO.
+
+    01 WS-LINE-ITEMS-TABLE.
+        05 WS-LINE-ITEM-ENTRY OCCURS 20 TIMES.
+            10 LIT-DESCRIPTION  PIC X(30).
+            10 LIT-QUANTITY     PIC 9(5).
+            10 LIT-UNIT         PIC X(10).
+            10 LIT-RATE         PIC 9(6)V9(2).
+            10 LIT-TOTAL        PIC 9(8)V9(2).
+
+    01 WS-DISPLAY-TOTAL     PIC $$$$$$9.99 VALUE ZERO.
+    01 WS-DISPLAY-RATE      PIC $$$$9.99 VALUE ZERO.
+    01 WS-DISPLAY-SEQ       PIC 0009.
+    01 WS-DATE-WORK.
+        05 WS-YEAR          PIC 9(4).
+        05 WS-MONTH         PIC 9(2).
+        05 WS-DAY           PIC 9(2).
+        05 FILLER           PIC X(13).
+
+PROCEDURE DIVISION.
+    PERFORM MAIN-MENU
+    STOP RUN.
+
+MAIN-MENU.
+    PERFORM UNTIL WS-MENU-CHOICE = 3
+        DISPLAY " "
+        DISPLAY "========================================"
+        DISPLAY "        INVOICE GENERATOR v1.0          "
+        DISPLAY "========================================"
+        DISPLAY "1. Create New Invoice"
+        DISPLAY "2. View Last Invoice"
+        DISPLAY "3. Exit"
+        DISPLAY "========================================"
+        DISPLAY "Enter choice: " WITH NO ADVANCING
+        ACCEPT WS-MENU-CHOICE
+        EVALUATE WS-MENU-CHOICE
+            WHEN 1
+                PERFORM CREATE-INVOICE
+            WHEN 2
+                PERFORM VIEW-LAST-INVOICE
+            WHEN 3
+                DISPLAY "Goodbye."
+            WHEN OTHER
+                DISPLAY "Invalid choice. Please enter 1, 2 or 3."
+        END-EVALUATE
+    END-PERFORM.
+
+CREATE-INVOICE.
+    MOVE SPACES TO WS-CLIENT-NAME
+    MOVE SPACES TO WS-CLIENT-ADDRESS
+    MOVE SPACES TO WS-CLIENT-CODE
+    MOVE "N" TO WS-FOUND-CLIENT
+    MOVE "N" TO WS-ERROR-FLAG
+    MOVE ZERO TO WS-SUBTOTAL
+    MOVE ZERO TO WS-TAX-AMOUNT
+    MOVE ZERO TO WS-GRAND-TOTAL
+    MOVE ZERO TO WS-ITEM-COUNT
+    MOVE 1 TO WS-ITEM-INDEX
+
+    DISPLAY "Client name: " WITH NO ADVANCING
+    ACCEPT WS-CLIENT-NAME
+
+    PERFORM DERIVE-CLIENT-CODE
+    PERFORM CHECK-REGISTRY
+    PERFORM ACCEPT-INVOICE-DETAILS.
+
+DERIVE-CLIENT-CODE.
+    MOVE FUNCTION UPPER-CASE(WS-CLIENT-NAME) TO WS-CLIENT-NAME
+    MOVE WS-CLIENT-NAME(1:4) TO WS-CLIENT-CODE
+    DISPLAY "Suggested client code: " WS-CLIENT-CODE
+    DISPLAY "Use this code? (Y/N): " WITH NO ADVANCING
+    ACCEPT WS-CLIENT-CODE-CONF
+    IF WS-CLIENT-CODE-CONF = "N" OR WS-CLIENT-CODE-CONF = "n"
+        DISPLAY "Enter 4-letter client code: " WITH NO ADVANCING
+        ACCEPT WS-CLIENT-CODE
+        MOVE FUNCTION UPPER-CASE(WS-CLIENT-CODE) TO WS-CLIENT-CODE
+    END-IF.
+
+CHECK-REGISTRY.
+    MOVE "N" TO WS-EOF
+    MOVE "N" TO WS-FOUND-CLIENT
+    OPEN INPUT REGISTRY-FILE
+    IF WS-REGISTRY-STATUS = 35
+        MOVE 1 TO WS-INVOICE-SEQ
+    ELSE
+        PERFORM UNTIL WS-EOF = "Y"
+            READ REGISTRY-FILE
+                AT END MOVE "Y" TO WS-EOF
+                NOT AT END PERFORM CHECK-REGISTRY-RECORD
+            END-READ
+        END-PERFORM
+        CLOSE REGISTRY-FILE
+    END-IF
+    IF WS-FOUND-CLIENT = "N" AND WS-ERROR-FLAG = "N"
+        MOVE 1 TO WS-INVOICE-SEQ
+    END-IF.
+
+CHECK-REGISTRY-RECORD.
+    IF RR-CLIENT-CODE = WS-CLIENT-CODE
+        IF RR-CLIENT-NAME(1:30) = WS-CLIENT-NAME(1:30)
+            MOVE "Y" TO WS-FOUND-CLIENT
+            ADD 1 TO RR-SEQUENCE GIVING WS-INVOICE-SEQ
+        ELSE
+            DISPLAY "ERROR: Code " WS-CLIENT-CODE
+                    " already exists for different client."
+            DISPLAY "Please restart and use a different code."
+            MOVE "Y" TO WS-ERROR-FLAG
+            MOVE "Y" TO WS-EOF
+        END-IF
+    END-IF.
+
+ACCEPT-INVOICE-DETAILS.
+    IF WS-ERROR-FLAG = "Y"
+        DISPLAY "Invoice cancelled."
+    ELSE
+        DISPLAY "Client address: " WITH NO ADVANCING
+        ACCEPT WS-CLIENT-ADDRESS
+        DISPLAY "Tax rate (e.g. 21.00 for 21%): " WITH NO ADVANCING
+        ACCEPT WS-TAX-RATE
+        PERFORM ACCEPT-LINE-ITEMS
+    END-IF.
+
+ACCEPT-LINE-ITEMS.
+    MOVE "Y" TO WS-ADD-ANOTHER
+    PERFORM UNTIL WS-ADD-ANOTHER = "N" OR WS-ADD-ANOTHER = "n"
+        MOVE SPACES TO LI-DESCRIPTION
+        MOVE ZERO TO LI-QUANTITY
+        MOVE SPACES TO LI-UNIT
+        MOVE ZERO TO LI-RATE
+        MOVE ZERO TO LI-TOTAL
+
+        DISPLAY "Description: " WITH NO ADVANCING
+        ACCEPT LI-DESCRIPTION
+
+        DISPLAY "Quantity: " WITH NO ADVANCING
+        ACCEPT LI-QUANTITY
+        IF LI-QUANTITY NOT NUMERIC
+            DISPLAY "Invalid quantity, defaulting to 1"
+            MOVE 1 TO LI-QUANTITY
+        END-IF
+
+        DISPLAY "Unit (hrs/words/days etc): " WITH NO ADVANCING
+        ACCEPT LI-UNIT
+
+        DISPLAY "Rate per unit: " WITH NO ADVANCING
+        ACCEPT LI-RATE
+        IF LI-RATE NOT NUMERIC
+            DISPLAY "Invalid rate, defaulting to 0"
+            MOVE ZERO TO LI-RATE
+        END-IF
+
+        MOVE 1 TO WS-CALC-MODE
+        CALL "CALCS" USING LI-QUANTITY LI-RATE LI-TOTAL
+                           WS-SUBTOTAL WS-TAX-RATE WS-TAX-AMOUNT
+                           WS-GRAND-TOTAL WS-CALC-MODE
+
+        MOVE LI-TOTAL TO WS-DISPLAY-TOTAL
+        DISPLAY "Line total: " WS-DISPLAY-TOTAL
+
+        ADD 1 TO WS-ITEM-COUNT
+        MOVE LI-DESCRIPTION TO LIT-DESCRIPTION(WS-ITEM-COUNT)
+        MOVE LI-QUANTITY    TO LIT-QUANTITY(WS-ITEM-COUNT)
+        MOVE LI-UNIT        TO LIT-UNIT(WS-ITEM-COUNT)
+        MOVE LI-RATE        TO LIT-RATE(WS-ITEM-COUNT)
+        MOVE LI-TOTAL       TO LIT-TOTAL(WS-ITEM-COUNT)
+
+        IF WS-ITEM-COUNT = 20
+            DISPLAY "Maximum items per batch reached, flushing..."
+            PERFORM FLUSH-LINE-ITEMS
+            MOVE ZERO TO WS-ITEM-COUNT
+        END-IF
+
+        DISPLAY "Add another item? (Y/N): " WITH NO ADVANCING
+        ACCEPT WS-ADD-ANOTHER
+    END-PERFORM
+
+    MOVE 2 TO WS-CALC-MODE
+    CALL "CALCS" USING LI-QUANTITY LI-RATE LI-TOTAL
+                       WS-SUBTOTAL WS-TAX-RATE WS-TAX-AMOUNT
+                       WS-GRAND-TOTAL WS-CALC-MODE
+
+    PERFORM UPDATE-REGISTRY
+    PERFORM WRITE-INVOICE.
+
+FLUSH-LINE-ITEMS.
+    PERFORM VARYING WS-ITEM-INDEX FROM 1 BY 1
+            UNTIL WS-ITEM-INDEX > WS-ITEM-COUNT
+        MOVE SPACES TO INVOICE-LINE
+        MOVE LIT-RATE(WS-ITEM-INDEX) TO WS-DISPLAY-RATE
+        MOVE LIT-TOTAL(WS-ITEM-INDEX) TO WS-DISPLAY-TOTAL
+        STRING LIT-DESCRIPTION(WS-ITEM-INDEX) DELIMITED BY SIZE
+               "  "                           DELIMITED BY SIZE
+               LIT-QUANTITY(WS-ITEM-INDEX)    DELIMITED BY SIZE
+               "  "                           DELIMITED BY SIZE
+               LIT-UNIT(WS-ITEM-INDEX)        DELIMITED BY SIZE
+               "  "                           DELIMITED BY SIZE
+               WS-DISPLAY-RATE                DELIMITED BY SIZE
+               "  "                           DELIMITED BY SIZE
+               WS-DISPLAY-TOTAL               DELIMITED BY SIZE
+               INTO INVOICE-LINE
+        WRITE INVOICE-LINE
+    END-PERFORM
+    MOVE 1 TO WS-ITEM-INDEX.
+
+UPDATE-REGISTRY.
+    OPEN EXTEND REGISTRY-FILE
+    MOVE SPACES TO REGISTRY-RECORD
+    STRING WS-CLIENT-CODE     DELIMITED BY SIZE
+           "|"                DELIMITED BY SIZE
+           WS-CLIENT-NAME     DELIMITED BY SPACE
+           "|"                DELIMITED BY SIZE
+           WS-INVOICE-SEQ     DELIMITED BY SIZE
+           INTO REGISTRY-RECORD
+    WRITE REGISTRY-RECORD
+    CLOSE REGISTRY-FILE.
+
+WRITE-INVOICE.
+    MOVE FUNCTION CURRENT-DATE TO WS-DATE-WORK
+
+    STRING WS-CLIENT-CODE  DELIMITED BY SPACE
+           WS-INVOICE-SEQ  DELIMITED BY SIZE
+           INTO WS-INVOICE-NUMBER
+
+    STRING "./output/" DELIMITED BY SIZE
+           WS-INVOICE-NUMBER DELIMITED BY SIZE
+           ".txt"            DELIMITED BY SIZE
+           INTO WS-FILE-PATH
+
+    OPEN OUTPUT INVOICE-FILE
+
+    MOVE "========================================" TO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    STRING "        INVOICE #" DELIMITED BY SIZE
+           WS-INVOICE-NUMBER   DELIMITED BY SIZE
+           INTO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE "========================================" TO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    STRING "Date: "  DELIMITED BY SIZE
+           WS-YEAR   DELIMITED BY SIZE
+           "-"       DELIMITED BY SIZE
+           WS-MONTH  DELIMITED BY SIZE
+           "-"       DELIMITED BY SIZE
+           WS-DAY    DELIMITED BY SIZE
+           INTO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    STRING "Bill To: "    DELIMITED BY SIZE
+           WS-CLIENT-NAME DELIMITED BY SPACE
+           INTO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    STRING "Address: "       DELIMITED BY SIZE
+           WS-CLIENT-ADDRESS DELIMITED BY SPACE
+           INTO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE "----------------------------------------------------------------------"
+     TO INVOICE-LINE
+    WRITE INVOICE-LINE
+    MOVE "DESCRIPTION                     QTY    UNIT          RATE      AMOUNT"
+     TO INVOICE-LINE
+    WRITE INVOICE-LINE
+    MOVE "----------------------------------------------------------------------"
+     TO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    PERFORM FLUSH-LINE-ITEMS
+
+    MOVE "----------------------------------------------------------------------" TO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    MOVE WS-SUBTOTAL TO WS-DISPLAY-TOTAL
+    STRING "                     SUBTOTAL: " DELIMITED BY SIZE
+           WS-DISPLAY-TOTAL                  DELIMITED BY SIZE
+           INTO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    MOVE WS-TAX-AMOUNT TO WS-DISPLAY-TOTAL
+    STRING "                     TAX:      " DELIMITED BY SIZE
+           WS-DISPLAY-TOTAL                  DELIMITED BY SIZE
+           INTO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE SPACES TO INVOICE-LINE
+    MOVE WS-GRAND-TOTAL TO WS-DISPLAY-TOTAL
+    STRING "                     TOTAL:    " DELIMITED BY SIZE
+           WS-DISPLAY-TOTAL                  DELIMITED BY SIZE
+           INTO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    MOVE "========================================" TO INVOICE-LINE
+    WRITE INVOICE-LINE
+
+    CLOSE INVOICE-FILE
+
+    DISPLAY " "
+    DISPLAY "Invoice " WS-INVOICE-NUMBER " created successfully."
+    DISPLAY "Saved to: " WS-FILE-PATH.
+
+VIEW-LAST-INVOICE.
+    DISPLAY "Invoice number to view: " WITH NO ADVANCING
+    ACCEPT WS-INVOICE-NUMBER
+    STRING "./output/"      DELIMITED BY SIZE
+           WS-INVOICE-NUMBER DELIMITED BY SIZE
+           ".txt"            DELIMITED BY SIZE
+           INTO WS-FILE-PATH
+    MOVE "N" TO WS-EOF
+    OPEN INPUT INVOICE-FILE
+    IF WS-REGISTRY-STATUS = 35
+        DISPLAY "Invoice not found."
+    ELSE
+        PERFORM UNTIL WS-EOF = "Y"
+            READ INVOICE-FILE
+                AT END MOVE "Y" TO WS-EOF
+                NOT AT END DISPLAY INVOICE-LINE
+            END-READ
+        END-PERFORM
+        CLOSE INVOICE-FILE
+    END-IF.
